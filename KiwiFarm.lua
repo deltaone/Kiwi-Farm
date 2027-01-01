@@ -21,12 +21,10 @@ local GetAddOnMetadata = C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetad
 local versionToc = GetAddOnMetadata(addonName, "Version")
 local versionStr = (versionToc=='\@project-version\@' and 'Dev' or versionToc)
 
--- player GUID
+-- player GUID / keys (refreshed on login; file-load values can be unreliable on 3.3.5a)
 local playerGUID = UnitGUID("player")
-
--- database keys
-local serverKey = GetRealmName()
-local charKey   = UnitName("player") .. " - " .. serverKey
+local serverKey = GetRealmName() or ""
+local charKey   = (UnitName("player") or "player") .. " - " .. serverKey
 
 -- max player level by exapansion (not using game table because does not exist in Shadowlands)
 local MAX_PLAYER_LEVEL_TABLE = {
@@ -42,13 +40,20 @@ local MAX_PLAYER_LEVEL_TABLE = {
 	[9] = 70,  -- Dragonflight
 }
 local isPlayerLeveling
-do
+local function RefreshPlayerInfo()
+	playerGUID = UnitGUID("player") or playerGUID
+	serverKey = GetRealmName() or serverKey
+	charKey = (UnitName("player") or "player") .. " - " .. serverKey
+end
+local function RefreshPlayerLeveling()
 	local isSoD = C_Seasons and C_Seasons.GetActiveSeason and C_Seasons.GetActiveSeason()==2 -- season of discovery
-	local level = UnitLevel('player')
-	local levelMax = (MAX_PLAYER_LEVEL_TABLE[GetExpansionLevel()] or 0)
+	local level = UnitLevel('player') or 0
+	local expansion = (GetExpansionLevel and GetExpansionLevel()) or 2
+	local levelMax = MAX_PLAYER_LEVEL or MAX_PLAYER_LEVEL_TABLE[expansion] or 80
 	local levelCap = isSoD and level<=50 and 50
 	isPlayerLeveling = level < (levelCap or levelMax)
 end
+RefreshPlayerLeveling()
 
 -- default values
 local RESET_MAX = CLASSIC and 5 or 10
@@ -68,19 +73,31 @@ local FONTS = (GetLocale() == 'zhCN') and {
 	Skurri = 'Fonts\\SKURRI.TTF',
 }
 local SOUNDS = CLASSIC and {
-	["Auction Window Open"] = "sound/interface/auctionwindowopen.ogg",
-	["Auction Window Close"] = "sound/interface/auctionwindowclose.ogg",
-	["Coin" ] = "sound/interface/lootcoinlarge.ogg",
-	["Money"] = "sound/interface/imoneydialogopen.ogg",
-	["Level Up"] = "sound/interface/levelup.ogg",
-	["Pick Up Gems"] = "sound/interface/pickup/pickupgems.ogg",
-	["Player Invite"] = "sound/interface/iplayerinvitea.ogg",
-	["Put Down Gems"] = "sound/interface/pickup/putdowngems.ogg",
-	["PvP Enter Queue"] = "sound/spells/pvpenterqueue.ogg",
-	["PvP Through Queue"] =	"sound/spells/pvpthroughqueue.ogg",
-	["Raid Warning"] = "sound/interface/raidwarning.ogg",
-	["Ready Check"] = "sound/interface/readycheck.ogg",
-	["Quest List Open"] = "sound/interface/iquestlogopena.ogg",
+	["^Cooldown"] = "Interface\\AddOns\\KiwiFarm\\Sounds\\Cooldown.mp3",
+	["^AirHorn"] = "Interface\\AddOns\\KiwiFarm\\Sounds\\AirHorn.ogg",
+	["^Bite"] = "Interface\\AddOns\\KiwiFarm\\Sounds\\Bite.ogg",
+	["^Hic"] = "Interface\\AddOns\\KiwiFarm\\Sounds\\Hic.ogg",
+	["^Kaching"] = "Interface\\AddOns\\KiwiFarm\\Sounds\\Kaching.ogg",
+	["^Sonar"] = "Interface\\AddOns\\KiwiFarm\\Sounds\\Sonar.ogg",
+	["^00"] = "Interface\\AddOns\\KiwiFarm\\Sounds\\00.mp3",
+	["^01"] = "Interface\\AddOns\\KiwiFarm\\Sounds\\01.mp3",
+	["^02"] = "Interface\\AddOns\\KiwiFarm\\Sounds\\02.mp3",
+	["^10"] = "Interface\\AddOns\\KiwiFarm\\Sounds\\10.wav",
+	["^11"] = "Interface\\AddOns\\KiwiFarm\\Sounds\\11.wav",
+	["^12"] = "Interface\\AddOns\\KiwiFarm\\Sounds\\12.wav",
+	["Auction Window Open"] = "sound\\interface\\auctionwindowopen.ogg",
+	["Auction Window Close"] = "sound\\interface\\auctionwindowclose.ogg",
+	["Coin" ] = "sound\\interface\\lootcoinlarge.ogg",
+	["Money"] = "sound\\interface\\imoneydialogopen.ogg",
+	["Level Up"] = "sound\\interface\\levelup.ogg",
+	["Pick Up Gems"] = "sound\\interface\\pickup\\pickupgems.ogg",
+	["Player Invite"] = "sound\\interface\\iplayerinvitea.ogg",
+	["Put Down Gems"] = "sound\\interface\\pickup\\putdowngems.ogg",
+	["PvP Enter Queue"] = "sound\\spells\\pvpenterqueue.ogg",
+	["PvP Through Queue"] =	"sound\\spells\\pvpthroughqueue.ogg",
+	["Raid Warning"] = "sound\\interface\\raidwarning.ogg",
+	["Ready Check"] = "sound\\interface\\readycheck.ogg",
+	["Quest List Open"] = "sound\\interface\\iquestlogopena.ogg",
 } or {
 	["Auction Window Open"] = 567482,
 	["Auction Window Close"] = 567499,
@@ -168,7 +185,8 @@ local DEFCONFIG = {
 	borderTexture = nil,
 	fontName  = nil,
 	fontsize  = nil,
-	frameMargin = 4,
+	frameMargin = 8,
+	frameStrata = nil,
 	framePos  = { anchor = 'TOPLEFT', x = 0, y = 0 },
 	-- minimap icon
 	minimapIcon = { hide = false },
@@ -233,6 +251,38 @@ local timer   -- update timer
 -- ============================================================================
 -- utils & misc functions
 -- ============================================================================
+
+local function After(delay, func)
+	if C_Timer and C_Timer.After then
+		return C_Timer.After(delay, func)
+	end
+	local f = CreateFrame("Frame")
+	local elapsed = 0
+	f:SetScript("OnUpdate", function(self, dt)
+		elapsed = elapsed + (dt or 0)
+		if elapsed >= delay then
+			self:SetScript("OnUpdate", nil)
+			func()
+		end
+	end)
+end
+
+local function GetNumGroupMembersCompat()
+	if GetNumGroupMembers then return GetNumGroupMembers() end
+	local raid = GetNumRaidMembers and GetNumRaidMembers() or 0
+	if raid > 0 then return raid end
+	return GetNumPartyMembers and GetNumPartyMembers() or 0
+end
+
+local function IsInRaidCompat()
+	if IsInRaid then return IsInRaid() end
+	return (GetNumRaidMembers and GetNumRaidMembers() or 0) > 0
+end
+
+local function IsInGroupCompat()
+	if IsInGroup then return IsInGroup() end
+	return IsInRaidCompat() or (GetNumPartyMembers and GetNumPartyMembers() or 0) > 0
+end
 
 local function InitDB(dst, src, reset, norecurse)
 	if type(dst)~='table' then
@@ -370,12 +420,17 @@ local function strfirstword(str)
 end
 
 local function GetItemQualityColorHex(i)
-	local color = ITEM_QUALITY_COLORS[i]
-	return color and color.hex or '|cFFffffff'
+	local color = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[i]
+	if color then
+		if color.hex then return color.hex end
+		local r, g, b = color.r or color[1] or 1, color.g or color[2] or 1, color.b or color[3] or 1
+		return format("|cff%02x%02x%02x", (r*255)+0.5, (g*255)+0.5, (b*255)+0.5)
+	end
+	return '|cFFffffff'
 end
 
 local function FmtQuality(i)
-	return format( "%s%s|r", GetItemQualityColorHex(i), _G['ITEM_QUALITY'..i..'_DESC'] )
+	return format( "%s%s|r", GetItemQualityColorHex(i), _G['ITEM_QUALITY'..i..'_DESC'] or tostring(i) )
 end
 
 local function FmtDuration(seconds)
@@ -454,9 +509,9 @@ do
 	local raid  = {}
 	for i=1,40 do raid[#raid+1] = 'raid'..i; end
 	function GetGroupRaidMembers()
-		if IsInRaid() then
+		if IsInRaidCompat() then
 			return raid
-		elseif GetNumGroupMembers()>0 then
+		elseif (GetNumPartyMembers and GetNumPartyMembers() or 0) > 0 then
 			return party
 		end
 	end
@@ -500,21 +555,22 @@ end
 -- send message to group
 local function SendMessageToHomeGroup()
 	local cfg = config.resetsNotify
-	if cfg.message and IsInGroup(LE_PARTY_CATEGORY_HOME) then
-		local channel
-		if IsInRaid(LE_PARTY_CATEGORY_HOME) then
-			if cfg['RAID_WARNING'] and not IsInGroup(LE_PARTY_CATEGORY_INSTANCE) then
-				channel = (select(2, GetRaidRosterInfo(UnitInRaid("player") or 1)))>0 and 'RAID_WARNING'
+	if not (cfg.message and IsInGroupCompat()) then return end
+	local channel
+	if IsInRaidCompat() then
+		if cfg['RAID_WARNING'] then
+			local idx = UnitInRaid and UnitInRaid("player") or nil
+			local rank = (idx and GetRaidRosterInfo) and (select(2, GetRaidRosterInfo(idx))) or 0
+			if rank and rank > 0 then
+				channel = 'RAID_WARNING'
 			end
-			if not channel then
-				channel = cfg['RAID'] and 'RAID'
-			end
-		else
-			channel = cfg['PARTY'] and 'PARTY'
 		end
-		if channel then
-			SendChatMessage(cfg.message, channel)
-		end
+		channel = channel or (cfg['RAID'] and 'RAID')
+	elseif (GetNumPartyMembers and GetNumPartyMembers() or 0) > 0 then
+		channel = cfg['PARTY'] and 'PARTY'
+	end
+	if channel then
+		SendChatMessage(cfg.message, channel)
 	end
 end
 
@@ -587,12 +643,17 @@ end
 
 -- items & price functions
 local IsEnchantingMat
-if VERSION<30000 then -- Vanilla or Burning Crusade
+if VERSION<40000 then -- Vanilla/TBC/WotLK
 	local ENCHANTING = {
+		-- Vanilla
 		[10940] = true, [11134] = true, [16203] = true,	[11135] = true, [11174] = true,	[14344] = true,
 		[11082] = true, [11137] = true,	[11083] = true,	[10998] = true,	[20725] = true,	[11138] = true,
 		[11084] = true,	[11139] = true,	[11178] = true,	[10938] = true,	[11176] = true,	[14343] = true,
 		[11177] = true,	[10939] = true,	[10978] = true,	[16204] = true,	[16202] = true,	[11175] = true,
+		-- TBC
+		[22445] = true, [22446] = true, [22447] = true, [22448] = true, [22449] = true, [22450] = true,
+		-- WotLK
+		[34053] = true, [34052] = true, [34054] = true, [34055] = true, [34056] = true, [34057] = true,
 	}
 	function IsEnchantingMat(itemID)
 		return ENCHANTING[itemID]
@@ -609,15 +670,22 @@ do
 	-- auctionator addon
 	local Auctionator_GetMarketPrice, Auctionator_GetDisenchantPrice, ItemUpgradeInfo
 	local function InitAuctionator()
-		if CLASSIC and Atr_GetAuctionPrice and Atr_CalcDisenchantPrice then -- auctionator ClassicFix (GepyFix)		
+		if CLASSIC and Atr_GetAuctionPrice and (Atr_CalcDisenchantPrice or Atr_GetDisenchantValue) then -- auctionator ClassicFix (GepyFix)
 			ItemUpgradeInfo = LibStub('LibItemUpgradeInfo-1.0',true)
 			Auctionator_GetMarketPrice = function(name, itemID)
 				return Atr_GetAuctionPrice(name)
 			end
 			Auctionator_GetDisenchantPrice = function(itemLink, class, rarity)
-				--#d1
-				return Atr_GetDisenchantValue(itemLink)
-				--return Atr_CalcDisenchantPrice(class, rarity, ItemUpgradeInfo:GetUpgradedItemLevel(itemLink)) -- Atr_GetDisenchantValue() is bugged cannot be used				
+				if Atr_CalcDisenchantPrice then
+					local ilvl = ItemUpgradeInfo and ItemUpgradeInfo.GetUpgradedItemLevel and ItemUpgradeInfo:GetUpgradedItemLevel(itemLink) or nil
+					local ok, price = pcall(Atr_CalcDisenchantPrice, class, rarity, ilvl)
+					if ok and type(price) == 'number' and price > 0 then
+						return price
+					end
+				end
+				if Atr_GetDisenchantValue then
+					return Atr_GetDisenchantValue(itemLink)
+				end
 			end
 		elseif Auctionator and Auctionator.API and Auctionator.API.v1 then -- Auctionator original version for retail or classic
 			local GetAuctionPriceByItemID = Auctionator.API.v1.GetAuctionPriceByItemID
@@ -673,9 +741,14 @@ do
 		InitAuxAddon()
 		InitAuctionator()
 		GetItemPrice = function(itemLink)
-			local itemID = tonumber(strmatch(itemLink, "item:(%d+):"))
-			local name, _, rarity, _, _, _, _, _, _, _, vendorPrice, class, subClass = GetItemInfo(itemLink)
-			if not (config.ignoreEnchantingMats and IsEnchantingMat(itemID, class, subClass)) then
+			local itemID = tonumber(strmatch(itemLink, "item:(%d+)"))
+			local name, _, rarity, _, _, t1, t2, _, _, _, vendorPrice, classID, subClassID = GetItemInfo(itemLink)
+			local class, subClass = classID, subClassID
+			if VERSION < 40000 then
+				-- 3.3.5a: t1/t2 are localized type/subType strings; classID/subClassID are nil
+				class, subClass = t1, t2
+			end
+			if name and not (config.ignoreEnchantingMats and IsEnchantingMat(itemID, class, subClass)) then
 				local price, sources = 0, config.priceByItem[itemLink] or config.priceByQuality[rarity or 0] or {}
 				for src, user in pairs(sources) do
 					price = max( price, GetValue(src, itemLink, itemID, name, class, rarity, vendorPrice, user) )
@@ -787,10 +860,8 @@ do
 			end
 		end
 		-- count data
-		if not disabled.count then
-			-- mobs killed
-			text_header = text_header .. L["Mobs killed:\n"]
-			text_mask   = text_mask   .. "%d||%d\n"
+		local showItems = not (disabled.items or (disabled.count and disabled.items == nil))
+		if showItems then
 			-- items looted
 			text_header = text_header .. L["Items looted:\n"]
 			text_mask   = text_mask   .. "%d\n"
@@ -823,6 +894,12 @@ do
 			text_mask  = text_mask .. "%.1fk\n" -- xp remain
 			text_mask  = text_mask .. "%d\n"    -- xp last pull
 			text_mask  = text_mask .. "%s\n"   -- xp ding time
+		end
+		-- mobs killed (session)
+		local showMobs = not (disabled.mobs or (disabled.count and disabled.mobs == nil))
+		if showMobs then
+			text_header = text_header .. "Killed:\n"
+			text_mask   = text_mask   .. "%d\n"
 		end
 		textl:SetText(text_header)
 	end
@@ -882,10 +959,8 @@ do
 			data[#data+1] = sUnlock%60
 		end
 		-- count data
-		if not disabled.count then
-			-- mob kills
-			data[#data+1] = combatCurKills or combatPreKills
-			data[#data+1] = session.countMobs
+		local showItems = not (disabled.items or (disabled.count and disabled.items == nil))
+		if showItems then
 			-- items looted
 			data[#data+1] = session.countItems
 		end
@@ -930,6 +1005,11 @@ do
 				data[#data+1] = 0
 			end
 		end
+		-- mobs killed (session)
+		local showMobs = not (disabled.mobs or (disabled.count and disabled.mobs == nil))
+		if showMobs then
+			data[#data+1] = session.countMobs or 0
+		end
 		-- set text
 		textr:SetFormattedText( text_mask, unpack(data) )
 		-- update timer status
@@ -963,6 +1043,9 @@ local function AdjustLootedItemMoneyStats(itemLink)
 	end
 end
 
+local pendingQuestMoney = 0
+local pendingQuestMoneyAt = 0
+
 -- session start
 local function SessionStart(refresh)
 	if not session.startTime or refresh then
@@ -971,6 +1054,7 @@ local function SessionStart(refresh)
 		addon:RegisterEvent("CHAT_MSG_LOOT")
 		addon:RegisterEvent("CHAT_MSG_MONEY")
 		addon:RegisterEvent("QUEST_TURNED_IN")
+		addon:RegisterEvent("QUEST_COMPLETE")
 		RefreshText()
 	end
 end
@@ -985,6 +1069,9 @@ local function SessionStop()
 		addon:UnregisterEvent("CHAT_MSG_LOOT")
 		addon:UnregisterEvent("CHAT_MSG_MONEY")
 		addon:UnregisterEvent("QUEST_TURNED_IN")
+		addon:UnregisterEvent("QUEST_COMPLETE")
+		pendingQuestMoney = 0
+		pendingQuestMoneyAt = 0
 		return curTime
 	end
 	return session.endTime or time()
@@ -1029,16 +1116,7 @@ end
 
 -- leveling reset xp info
 local function LevelingReset()
-
-	--#dev
-	--local itemlink = GetInventoryItemLink("player", 2)
-	--DEFAULT_CHAT_FRAME:AddMessage("PRICE: |cffFF0000" .. GetItemPrice(itemlink) .. "|r")	
-	
-	--#d1
-	if leveling == nil then
-		return
-	end
-
+	if not leveling then return end
 	leveling.startTime  = time()-1
 	leveling.duration   = nil
 	leveling.xpMaxXP    = UnitXPMax('player')
@@ -1076,6 +1154,11 @@ local function LevelingInit()
 	server.leveling[charKey] = leveling -- assigning nil if player is at max level
 end
 
+-- restore frame strata
+local function RestoreStrata()
+	addon:SetFrameStrata(config.frameStrata or 'MEDIUM')
+end
+
 -- restore main frame position
 local function RestorePosition()
 	addon:ClearAllPoints()
@@ -1108,14 +1191,11 @@ local function UpdateFrameVisibility(visible)
 	if visible == nil then
 		visible = not addon:IsShown()
 	end
-	
-	--addon:SetShown(visible)
 	if visible then
 		addon:Show()
 	else
 		addon:Hide()
 	end
-	
 	config.visible = visible
 end
 
@@ -1253,6 +1333,23 @@ do
 			wipe(digits)
 			gsub(msg,pattern,func)
 			local money = digits[#digits] + (digits[#digits-1] or 0)*100 + (digits[#digits-2] or 0)*10000
+			if money <= 0 then return end
+
+			-- 3.3.5a: quest reward money also arrives as CHAT_MSG_MONEY; classify it as quest money.
+			local now = GetTime and GetTime() or 0
+			if pendingQuestMoney > 0 and (now - (pendingQuestMoneyAt or 0)) <= 10 and money == pendingQuestMoney then
+				pendingQuestMoney = 0
+				pendingQuestMoneyAt = 0
+				session.moneyQuests = session.moneyQuests + money
+				if not session.zoneName then
+					session.zoneName = curZoneName
+				end
+				if notify.money then
+					Notify('money', nil, nil, money); NotifyEnd()
+				end
+				return
+			end
+
 			session.moneyCash = session.moneyCash + money
 			-- register zone if necessary
 			if not session.zoneName then
@@ -1266,15 +1363,96 @@ do
 	end
 end
 
+-- quest reward money (3.3.5a: capture at QUEST_COMPLETE, apply at QUEST_TURNED_IN/CHAT_MSG_MONEY)
+function addon:QUEST_COMPLETE()
+	local money = 0
+	if GetRewardMoney then
+		money = tonumber(GetRewardMoney()) or 0
+	end
+	if (money <= 0) and GetQuestLogRewardMoney then
+		money = tonumber(GetQuestLogRewardMoney()) or 0
+	end
+
+	-- keep an existing recent pending value if this event fires again with no usable amount
+	if money <= 0 then
+		local now = GetTime and GetTime() or 0
+		if pendingQuestMoney > 0 and (now - (pendingQuestMoneyAt or 0)) <= 10 then
+			return
+		end
+		pendingQuestMoney = 0
+		pendingQuestMoneyAt = 0
+		return
+	end
+
+	pendingQuestMoney = money
+	pendingQuestMoneyAt = GetTime and GetTime() or 0
+
+	-- fallback: on some 3.3.5a clients QUEST_TURNED_IN/CHAT_MSG_MONEY may not classify this
+	After(2, function()
+		if pendingQuestMoney == money and session.startTime then
+			pendingQuestMoney = 0
+			pendingQuestMoneyAt = 0
+			session.moneyQuests = session.moneyQuests + money
+			if not session.zoneName then
+				session.zoneName = curZoneName
+			end
+			if notify.money then
+				Notify('money', nil, nil, money); NotifyEnd()
+			end
+		end
+	end)
+end
+
 -- gold awarded in quests
-function addon:QUEST_TURNED_IN(event,_,_,money)
-	if disabled.quests then return end
+function addon:QUEST_TURNED_IN(event, a1, a2, a3)
+	local now = GetTime and GetTime() or 0
+	local money = tonumber(pendingQuestMoney) or 0
+	local fromDialog = money > 0
+
+	if money <= 0 then
+		-- fallback for retail-like signature: (questID, xpReward, moneyReward)
+		money = tonumber(a3) or tonumber(a2) or 0
+	end
+
+	if money <= 0 then
+		-- don't wipe a recent dialog-captured amount if a spurious event arrives with no money
+		if pendingQuestMoney > 0 and (now - (pendingQuestMoneyAt or 0)) <= 10 then
+			return
+		end
+		pendingQuestMoney = 0
+		pendingQuestMoneyAt = 0
+		return
+	end
+
+	-- If we got money from quest dialog APIs (3.3.5a), wait for CHAT_MSG_MONEY to classify it.
+	-- If we only got money from event args (retail-like), count it here.
+	if fromDialog then
+		pendingQuestMoney = money
+		pendingQuestMoneyAt = now
+		-- fallback: if CHAT_MSG_MONEY doesn't arrive/match, apply after short delay
+		After(2, function()
+			if pendingQuestMoney == money and session.startTime then
+				pendingQuestMoney = 0
+				pendingQuestMoneyAt = 0
+				session.moneyQuests = session.moneyQuests + money
+				if not session.zoneName then
+					session.zoneName = curZoneName
+				end
+				if notify.money then
+					Notify('money', nil, nil, money); NotifyEnd()
+				end
+			end
+		end)
+		return
+	end
+
+	pendingQuestMoney = 0
+	pendingQuestMoneyAt = 0
+
 	session.moneyQuests = session.moneyQuests + money
-	-- register zone if necessary
 	if not session.zoneName then
 		session.zoneName = curZoneName
 	end
-	-- notify
 	if notify.money then
 		Notify('money', nil, nil, money); NotifyEnd()
 	end
@@ -1360,6 +1538,8 @@ end
 -- addon:COMBAT_LOG_EVENT_UNFILTERED()
 do
 	local COMBATLOG_OBJECT_TYPE_NPC = COMBATLOG_OBJECT_TYPE_NPC or 0x00000800
+	local COMBATLOG_OBJECT_AFFILIATION_MINE = COMBATLOG_OBJECT_AFFILIATION_MINE or 0x00000001
+	local CombatLogGetCurrentEventInfo = CombatLogGetCurrentEventInfo
 	local Events = {
 		UNIT_DIED = true,
 		SPELL_DAMAGE = true,
@@ -1368,8 +1548,17 @@ do
 		SPELL_PERIODIC_DAMAGE = true,
 		SPELL_BUILDING_DAMAGE = true,
 	}
-	function addon:COMBAT_LOG_EVENT_UNFILTERED(_, timestamp, eventType, srcGUID, srcName, srcFlags, dstGUID, dstName, dstFlags, ...)
-		--local _, eventType,_,srcGUID,srcName,_,_,dstGUID,dstName,dstFlags = CombatLogGetCurrentEventInfo()
+	function addon:COMBAT_LOG_EVENT_UNFILTERED(...)
+		local eventType, srcGUID, srcName, srcFlags, dstGUID, dstName, dstFlags
+		if CombatLogGetCurrentEventInfo then
+			-- retail: timestamp, subevent, hideCaster, srcGUID, srcName, srcFlags, srcRaidFlags, dstGUID, dstName, dstFlags, dstRaidFlags
+			local _
+			_, eventType, _, srcGUID, srcName, srcFlags, _, dstGUID, dstName, dstFlags = CombatLogGetCurrentEventInfo()
+		else
+			-- 3.3.5a dispatcher passes (self, event, timestamp, eventType, sourceGUID, sourceName, sourceFlags, destGUID, destName, destFlags, ...)
+			local _, _
+			_, _, eventType, srcGUID, srcName, srcFlags, dstGUID, dstName, dstFlags = ...
+		end
 		if Events[eventType] then
 			if eventType == 'UNIT_DIED' then
 				if inInstance and not resets[curZoneName] and IsDungeon() then
@@ -1383,8 +1572,15 @@ do
 					combatCurKills = (combatCurKills or 0) + 1
 					if not session.zoneName then session.zoneName = curZoneName end
 				end
-			elseif srcGUID==playerGUID and enemyGUIDS[dstGUID]==nil and band(dstFlags,COMBATLOG_OBJECT_TYPE_NPC) then
-				enemyGUIDS[dstGUID] = true
+			elseif enemyGUIDS[dstGUID]==nil and dstFlags and band(dstFlags,COMBATLOG_OBJECT_TYPE_NPC)~=0 then
+				local isMine = srcGUID==playerGUID or (srcFlags and band(srcFlags, COMBATLOG_OBJECT_AFFILIATION_MINE)~=0)
+				if not isMine then
+					local petGUID = UnitGUID('pet')
+					isMine = petGUID and srcGUID==petGUID
+				end
+				if isMine then
+					enemyGUIDS[dstGUID] = true
+				end
 			end
 		end
 	end
@@ -1417,9 +1613,13 @@ addon:SetScript("OnEvent", function(frame, event, name)
 	if not (addon.__loaded and IsLoggedIn()) then return end
 	-- unregister init events
 	addon:UnregisterAllEvents()
+	-- refresh player identity (important on 3.3.5a where load-time values can be empty)
+	RefreshPlayerInfo()
+	RefreshPlayerLeveling()
 	-- main frame init
 	addon:Hide()
-	addon:SetSize(1,1)
+	addon:SetWidth(1)
+	addon:SetHeight(1)
 	addon:EnableMouse(true)
 	addon:SetMovable(true)
 	addon:RegisterForDrag("LeftButton")
@@ -1436,7 +1636,7 @@ addon:SetScript("OnEvent", function(frame, event, name)
 	textr = addon:CreateFontString()
 	-- timer
 	timer = addon:CreateAnimationGroup()
-	timer.animation = timer:CreateAnimation()
+	timer.animation = timer:CreateAnimation("Animation")
 	timer.animation:SetDuration(1)
 	timer:SetLooping("REPEAT")
 	timer:SetScript("OnLoop", RefreshText)
@@ -1486,7 +1686,7 @@ addon:SetScript("OnEvent", function(frame, event, name)
 		OnTooltipShow = function(tooltip)
 			tooltip:AddDoubleLine("KiwiFarm", versionStr)
 			if session.startTime or session.duration then
-				local total, hourly, cash, quests, items, hh, mm = GetSessionGeneralStats()
+				local total, hourly, cash, items, quests, hh, mm = GetSessionGeneralStats()
 				local cc = session.startTime and '|cFF00ff00' or '|cFFff8000'
 				local ss = hh>0 and format("%s%dh %dm|r",cc,hh,mm) or format("%s%dm|r",cc,mm)
 				tooltip:AddDoubleLine(L["Session:"],    ss, 1,1,1)
@@ -1510,19 +1710,17 @@ addon:SetScript("OnEvent", function(frame, event, name)
 	addon:RegisterEvent("PLAYER_LOGOUT")
 	-- frame position
 	RestorePosition()
+	RestoreStrata()
 	-- frame size & appearance
 	LayoutFrame()
 	-- session
 	SessionRecover()
 	-- mainframe initial visibility
-	--addon:SetShown( config.visible and (not config.farmZones or config.reloadUI) )
-	--#d1
 	if config.visible and (not config.farmZones or config.reloadUI) then
 		addon:Show()
 	else
 		addon:Hide()
 	end
-	
 end)
 
 -- ============================================================================
@@ -1552,7 +1750,7 @@ SlashCmdList.KIWIFARM = function(args)
 	elseif arg1 == 'config' then
 		addon:ShowMenu()
 	elseif arg1 == 'resetpos' then
-		config.framePos.x, config.framePos.x = 0, 0
+		config.framePos.x, config.framePos.y = 0, 0
 		RestorePosition()
 	elseif arg1 == 'minimap' then
 		config.minimapIcon.hide = not config.minimapIcon.hide
@@ -1593,17 +1791,23 @@ do
 	do
 		-- color picker management
 		local function picker_get_alpha()
-			local a = ColorPickerFrame.SetupColorPickerAndShow and ColorPickerFrame:GetColorAlpha() or OpacitySliderFrame:GetValue()
-			return WOW_PROJECT_ID~=WOW_PROJECT_MAINLINE and 1-a or a
+			if ColorPickerFrame.SetupColorPickerAndShow then
+				local a = ColorPickerFrame:GetColorAlpha()
+				return WOW_PROJECT_ID~=WOW_PROJECT_MAINLINE and 1-a or a
+			end
+			-- 3.3.5a old ColorPicker: slider value is transparency (0=opaque, 1=transparent)
+			local a = OpacitySliderFrame:GetValue() or 0
+			return 1 - a
 		end
 		local function picker_get_prev_color(c)
 			local r, g, b, a
 			if ColorPickerFrame.SetupColorPickerAndShow then
 				r, g, b, a = ColorPickerFrame:GetPreviousValues()
-			else
-				r, g, b, a = c.r, c.g, c.b, c.opacity
+				return r, g, b, (WOW_PROJECT_ID~=WOW_PROJECT_MAINLINE and 1-a or a)
 			end
-			return r, g, b, (WOW_PROJECT_ID~=WOW_PROJECT_MAINLINE and 1-a or a)
+			-- 3.3.5a old ColorPicker: c.opacity is transparency (0=opaque, 1=transparent)
+			r, g, b, a = c.r, c.g, c.b, c.opacity
+			return r, g, b, 1 - (a or 0)
 		end
 		-- menu initialization: special management of enhanced menuList tables, using fields not supported by the base UIDropDownMenu code.
 		local function initialize( frame, level, menuList )
@@ -1616,9 +1820,7 @@ do
 				for index=1,#menuList do
 					local item = menuList[index]
 					if item.hidden==nil or not item.hidden(item) then
-						--#d1 fix FIXME
 						item.parentValue = UIDROPDOWNMENU_MENU_VALUE
-						
 						if item.useParentValue then -- use the value of the parent popup, needed to make splitMenu() transparent
 							item.value = UIDROPDOWNMENU_MENU_VALUE
 						end
@@ -1631,15 +1833,12 @@ do
 						if item.disabledf then -- support for functions instead of only booleans
 							item.disabled = item.disabledf(item, level, frame)
 						end
-
-						-- #d1 fix
 						if type(item.checked)=='function' then
 							item.checkedf = item.checked
 						end
 						if item.checkedf then -- support for functions instead of only booleans
 							item.checked = item.checkedf(item, level, frame)
-						end						
-						
+						end
 						if item.textf then -- support for functions instead of only strings
 							item.text = item.textf(item, level, frame)
 						end
@@ -1772,12 +1971,19 @@ do
 		LayoutFrame()
 	end
 	local function SetMargin(info)
-		config.frameMargin = info.value~=0 and math.max( (config.frameMargin or 4) + info.value, 0) or 4
+		config.frameMargin = info.value~=0 and math.max( (config.frameMargin or 8) + info.value, 0) or 8
 		LayoutFrame()
 	end
 	local function SetFontSize(info)
 		config.fontSize = info.value~=0 and math.max( (config.fontSize or 14) + info.value, 5) or 14
 		LayoutFrame()
+	end
+	local function StrataChecked(info)
+		return info.value == (config.frameStrata or 'MEDIUM')
+	end
+	local function SetStrata(info)
+		config.frameStrata = info.value~='MEDIUM' and info.value or nil
+		RestoreStrata()
 	end
 	local function AnchorChecked(info)
 		return info.value == config.framePos.anchor
@@ -1808,10 +2014,20 @@ do
 		RefreshText()
 	end
 	local function DisplayChecked(info)
+		if (info.value == 'mobs' or info.value == 'items') and disabled[info.value] == nil and disabled.count ~= nil then
+			return not disabled.count
+		end
 		return not disabled[info.value]
 	end
 	local function SetDisplay(info)
+		if (info.value == 'mobs' or info.value == 'items') and disabled[info.value] == nil and disabled.count ~= nil then
+			-- migrate legacy combined toggle on first interaction
+			disabled.mobs = disabled.count
+			disabled.items = disabled.count
+			disabled.count = nil
+		end
 		disabled[info.value] = (not disabled[info.value]) or nil
+		disabled.count = nil
 		LayoutFrame()
 	end
 	local function getSessionText()
@@ -1862,15 +2078,12 @@ do
 	local menuQualitySources
 	do
 		local function checked(info)
-			--UIParentLoadAddOn("Blizzard_DebugTools")
-			--DevTools_Dump(info);
-			--DEFAULT_CHAT_FRAME:AddMessage("info.value: |cffFF0000" .. info .. "|r")			
-			--return false --#d1 FIXME
-			--return config.priceByQuality[getMenuValue(info)][info.value]			
-			return config.priceByQuality[info.parentValue][info.value]
+			local parent = info.parentValue or getMenuValue(info)
+			return config.priceByQuality[parent][info.value]
 		end
 		local function set(info)
-			local sources = config.priceByQuality[getMenuValue(info)]
+			local parent = info.parentValue or getMenuValue(info)
+			local sources = config.priceByQuality[parent]
 			sources[info.value] = (not sources[info.value]) or nil
 		end
 		menuQualitySources = {
@@ -1912,7 +2125,7 @@ do
 				AdjustLootedItemMoneyStats(itemLink)
 				return
 			end
-			C_Timer.After(.1,function()
+			After(.1,function()
 				addon:ConfirmDialog( format(L["%s\nThis item has no defined price. Do you want to delete this item?"],itemLink), function() deleteItem(itemLink) end)
 			end)
 		end
@@ -1937,14 +2150,13 @@ do
 			local sources  = config.priceByItem[itemLink]
 			return sources and sources[source]
 		end
-		local function checked(info)			
-			--#d1 FIXME
-			--return getItemPriceSource(getMenuValue(info), info.value)
-			return getItemPriceSource(info.parentValue, info.value)
+		local function checked(info)
+			local parent = info.parentValue or getMenuValue(info)
+			return getItemPriceSource(parent, info.value)
 		end
 		local function set(info)
 			info.arg2 = getMenuValue(getMenuLevel(info)-1)=='specific'
-			local itemLink, empty = getMenuValue(info)
+			local itemLink = info.parentValue or getMenuValue(info)
 			if info.value=='user' then
 				local price    = FmtMoneyPlain( getItemPriceSource(itemLink,'user') ) or ''
 				addon:EditDialog(L['|cFF7FFF72KiwiFarm|r\n Set a custom price for:\n'] .. itemLink, price, function(v)
@@ -2081,14 +2293,12 @@ do
 	do
 		-- groupKey = qualityID | 'price'
 		local function set(info)
-			local sound, groupKey = info.value, getMenuValue(info)
+			local sound, groupKey = info.value, info.parentValue
 			notify.sound[groupKey] = sound
 			PlaySoundFile(sound,"master")
 			refreshMenu()
 		end
 		local function checked(info)
-			--#d1 FIXME
-			--local sound, groupKey = info.value, getMenuValue(info)
 			local sound, groupKey = info.value, info.parentValue
 			return notify.sound[groupKey] == sound
 		end
@@ -2213,9 +2423,9 @@ do
 		}
 		local function channelHidden(info)
 			if info.value=='PARTY' then
-				return not IsInGroup(LE_PARTY_CATEGORY_HOME)
+				return not IsInGroupCompat()
 			elseif info.value=='RAID' then
-				return not IsInRaid(LE_PARTY_CATEGORY_HOME)
+				return not IsInRaidCompat()
 			elseif info.value=='GUILD' then
 				return not GetGuildInfo("player")
 			end
@@ -2373,6 +2583,16 @@ do
 		{ text = L['Kiwi Farm [/kfarm]'], notCheckable = true, isTitle = true },
 		{ text = getSessionText, notCheckable = true, func = SessionTogglePause },
 		{ text = L['Session Finish'],     notCheckable = true, disabled = function() return not (session.startTime or session.duration) end, func = setSessionFinish },
+		{ text = L['Session Reset'] or 'Session Reset', notCheckable = true, disabled = function() return not (session.startTime or session.duration) end, func = function()
+			SessionStop()
+			InitDB(session, DEFDATA, true)
+			session.duration = nil
+			timeLootedItems = time()
+			combatCurKills = 0
+			combatPreKills = 0
+			wipe(enemyGUIDS)
+			SessionStart()
+		end },
 		{ text = L['Reset Instances'],    notCheckable = true, func = ResetInstances },
 		{ text = L['Reset XP Info'],      notCheckable = true, func = LevelingReset },
 		{ text = L['Statistics'],         notCheckable = true, isTitle = true },
@@ -2389,7 +2609,8 @@ do
 		} },
 		{ text = L['Display Info'], notCheckable= true, hasArrow = true, menuList = {
 			{ text = L['Lock&Resets'],      value = 'reset',      isNotRadio = true, keepShownOnClick = 1, checked = DisplayChecked, func = SetDisplay },
-			{ text = L['Mobs&Items Count'], value = 'count',      isNotRadio = true, keepShownOnClick = 1, checked = DisplayChecked, func = SetDisplay },
+			{ text = L['Mobs Killed'] or 'Mobs Killed', value = 'mobs',  isNotRadio = true, keepShownOnClick = 1, checked = DisplayChecked, func = SetDisplay },
+			{ text = L['Items Looted'] or 'Items Looted', value = 'items', isNotRadio = true, keepShownOnClick = 1, checked = DisplayChecked, func = SetDisplay },
 			{ text = L['Gold Earned'],      value = 'gold',       isNotRadio = true, keepShownOnClick = 1, checked = DisplayChecked, func = SetDisplay },
 			{ text = L['Gold by Quality'],  value = 'quality',    isNotRadio = true, keepShownOnClick = 1, checked = DisplayChecked, func = SetDisplay },
 			{ text = L['Gold quests'],      value = 'quests',     isNotRadio = true, keepShownOnClick = 1, checked = DisplayChecked, func = SetDisplay },
@@ -2439,6 +2660,13 @@ do
 				{ text = L['Increase(+)'],   value =  1,  notCheckable= true, keepShownOnClick=1, func = SetMargin },
 				{ text = L['Decrease(-)'],   value = -1,  notCheckable= true, keepShownOnClick=1, func = SetMargin },
 				{ text = L['Default'],       value =  0,  notCheckable= true, keepShownOnClick=1, func = SetMargin },
+			} },
+			{ text = L['Frame Strata'] or 'Frame Strata', notCheckable= true, hasArrow = true, menuList = {
+				{ text = 'BACKGROUND', value = 'BACKGROUND', checked = StrataChecked, func = SetStrata },
+				{ text = 'LOW',        value = 'LOW',        checked = StrataChecked, func = SetStrata },
+				{ text = 'MEDIUM',     value = 'MEDIUM',     checked = StrataChecked, func = SetStrata },
+				{ text = 'HIGH',       value = 'HIGH',       checked = StrataChecked, func = SetStrata },
+				{ text = 'DIALOG',     value = 'DIALOG',     checked = StrataChecked, func = SetStrata },
 			} },
 			{ text = L['Text Size'], notCheckable= true, hasArrow = true, menuList = {
 				{ text = L['Increase(+)'],  value =  1,  notCheckable= true, keepShownOnClick=1, func = SetFontSize },
